@@ -615,6 +615,20 @@ class TestTAPService:
         assert upload_methods[3].ivo_id == (
             'ivo://ivoa.net/std/TAPRegExt#upload-http')
 
+    @pytest.mark.parametrize("key, message", [
+        ("upload", "use the 'uploads' argument"),
+        ("UPLOAD", "use the 'uploads' argument"),
+        ("lang", "use the 'language' argument"),
+        ("QUERY", "use the 'query' argument"),
+        ("request", "set by pyvo and can't be overridden"),
+    ])
+    def test_reserved_keywords_rejected(self, key, message):
+        service = TAPService('http://example.com/tap')
+        for method in (service.run_sync, service.run_async,
+                       service.submit_job, service.create_query):
+            with pytest.raises(TypeError, match=message):
+                method("SELECT * FROM TAP_UPLOAD.upl", **{key: {"upl": "x"}})
+
     @pytest.mark.usefixtures('sync_fixture')
     @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W27")
     @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W48")
