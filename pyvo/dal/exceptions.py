@@ -7,7 +7,6 @@ __all__ = [
     "DALQueryError", "DALOverflowWarning", "DALRateLimitError", "DALJobTimeoutError"]
 
 import re
-import warnings
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from io import BytesIO
@@ -25,17 +24,14 @@ def _votable_error_message(response):
     response isn't a VOTable.
     """
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            votable = votableparse(BytesIO(response.content), verify="ignore")
-
-        message = None
-        for info in votable.iter_info():
-            if info.name.lower() == "query_status" and info.value == "ERROR":
-                message = info.content
-        return message
+        votable = votableparse(BytesIO(response.content), verify="ignore")
     except Exception:
         return None
+
+    for info in votable.iter_info():
+        if (info.name or "").lower() == "query_status" and info.value == "ERROR":
+            return info.content
+    return None
 
 
 class DALAccessError(Exception):
@@ -215,7 +211,10 @@ class DALServiceError(DALProtocolError):
 
                 content_type = response.headers.get('content-type', None)
                 if content_type and 'text/plain' in content_type:
-                    message = f'{response.text} for {url}'
+                    try:
+                        message = f'{response.text} for {url}'
+                    except Exception:
+                        pass
                 elif content_type and 'xml' in content_type:
                     votable_message = _votable_error_message(response)
                     if votable_message:

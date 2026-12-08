@@ -4,9 +4,6 @@
 Enhancements and Fixes
 ----------------------
 
-- ``DALServiceError`` now shows the error message from a VOTable error
-  response (its ``QUERY_STATUS`` INFO). [#798]
-
 - ``TAPQuery`` (and so ``TAPService.run_sync``, ``run_async``, ``submit_job``
   and ``create_query``) now raises a ``TypeError`` when a custom keyword would
   override a TAP protocol parameter (``REQUEST``, ``QUERY``, ``LANG`` or
@@ -19,7 +16,8 @@ Deprecations and Removals
 1.10.1 (unreleased)
 ===================
 
-- No changes yet.
+- ``DALServiceError`` now shows the error message from a VOTable error
+  response (its ``QUERY_STATUS`` INFO). [#798]
 
 
 

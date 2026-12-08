@@ -187,8 +187,9 @@ class DALQuery(dict):
         """
         submit the query and return the raw response as a string.
 
-        No exceptions are raised here because non-2xx responses might still
-        contain payload. They can be raised later by calling ``raise_if_error``
+        HTTP errors are not raised here because non-2xx responses might still
+        contain payload. They can be raised later by calling ``raise_if_error``.
+        Reading the body of an error response can still fail and raise.
         """
         f = self.execute_stream()
         out = None
@@ -203,22 +204,19 @@ class DALQuery(dict):
         """
         Submit the query and return the raw response as a file stream.
 
-        No exceptions are raised here because non-2xx responses might still
-        contain payload. They can be raised later by calling ``raise_if_error``
+        HTTP errors are not raised here because non-2xx responses might still
+        contain payload. They can be raised later by calling ``raise_if_error``.
+        Reading the body of an error response can still fail and raise.
         """
         self._ex = None
         response = self.submit(post=post)
 
         try:
             response.raise_for_status()
-        except requests.RequestException as ex:
+        except requests.HTTPError as ex:
             self._ex = DALServiceError.from_except(ex, self.queryurl)
-            # from_except may have read the body already, return
-            # the copy requests keeps.
-            try:
-                return BytesIO(response.content)
-            except requests.RequestException:
-                return BytesIO()
+            # Use the copy requests keeps.
+            return BytesIO(response.content)
 
         return response.raw
 

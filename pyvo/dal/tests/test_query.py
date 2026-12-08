@@ -694,3 +694,13 @@ class TestFromExcept:
             _http_error(content, "text/xml"), self.URL)
         assert exc.code == 500
         assert str(exc) == "500 Server Error"
+
+    def test_other_info_before_error(self):
+        content = (
+            b"<VOTABLE version='1.4'><RESOURCE type='results'>"
+            b"<INFO value='x'>Something else</INFO>"
+            b"<INFO name='QUERY_STATUS' value='ERROR'>error</INFO>"
+            b"</RESOURCE></VOTABLE>")
+        exc = DALServiceError.from_except(
+            _http_error(content, "text/xml"), self.URL)
+        assert str(exc) == f"error for {self.URL}"
