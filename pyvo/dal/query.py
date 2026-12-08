@@ -213,6 +213,12 @@ class DALQuery(dict):
             response.raise_for_status()
         except requests.RequestException as ex:
             self._ex = DALServiceError.from_except(ex, self.queryurl)
+            # from_except may have read the body already, return
+            # the copy requests keeps.
+            try:
+                return BytesIO(response.content)
+            except requests.RequestException:
+                return BytesIO()
 
         return response.raw
 

@@ -2045,3 +2045,25 @@ def test_public_constants_accessible_from_dal():
     assert isinstance(dal.DEFAULT_JOB_POLL_TIMEOUT, (int, float))
     assert isinstance(dal.DEFAULT_JOB_WAIT_TIMEOUT, (int, float))
     assert isinstance(dal.DATALINK_BATCH_CALL_SIZE, int)
+
+
+class TestErrorMessages:
+    def test_votable_error_on_async_job_submission(self):
+        service = TAPService('http://example.com/tap')
+
+        with requests_mock.Mocker() as rm:
+            rm.get(requests_mock.ANY, text='<capabilities/>')
+
+            rm.post('http://example.com/tap/async',
+                    status_code=500,
+                    headers={'Content-Type': 'application/x-votable+xml'},
+                    text='<VOTABLE version="1.4"><RESOURCE type="results">'
+                         '<INFO name="QUERY_STATUS" value="ERROR">'
+                         'Field UPLOAD: Syntax error in UPLOAD parameter (near 3)'
+                         '</INFO></RESOURCE></VOTABLE>')
+
+            with pytest.raises(DALServiceError) as excinfo:
+                service.run_async("SELECT * FROM table")
+
+            assert excinfo.value.code == 500
+            assert "Syntax error in UPLOAD parameter" in str(excinfo.value)
