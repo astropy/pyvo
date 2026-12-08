@@ -4,6 +4,11 @@
 Enhancements and Fixes
 ----------------------
 
+- ``TAPQuery`` (and so ``TAPService.run_sync``, ``run_async``, ``submit_job``
+  and ``create_query``) now raises a ``TypeError`` when a custom keyword would
+  override a TAP protocol parameter (``REQUEST``, ``QUERY``, ``LANG`` or
+  ``UPLOAD``). [#797]
+
 
 Deprecations and Removals
 -------------------------

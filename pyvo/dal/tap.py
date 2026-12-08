@@ -1170,6 +1170,16 @@ class AsyncTAPJob:
         return result
 
 
+# TAP parameters set by TAPQuery itself, mapped to the argument
+# users should pass instead (None if there is no such argument).
+_RESERVED_TAP_PARAMS = {
+    "REQUEST": None,
+    "QUERY": "query",
+    "LANG": "language",
+    "UPLOAD": "uploads",
+}
+
+
 class TAPQuery(DALQuery):
     """
     a class for preparing a query to a TAP service.  Query constraints
@@ -1214,6 +1224,19 @@ class TAPQuery(DALQuery):
            optional session to use for network requests
         """
         baseurl = baseurl.rstrip("?")
+
+        for key in keywords:
+            param = key.upper()
+            if param not in _RESERVED_TAP_PARAMS:
+                continue
+            argname = _RESERVED_TAP_PARAMS[param]
+            if argname is None:
+                raise TypeError(
+                    f"'{key}' would override the TAP {param} parameter,"
+                    f" which is set by pyvo and can't be overridden.")
+            raise TypeError(
+                f"'{key}' would override the TAP {param} parameter,"
+                f" use the '{argname}' argument instead.")
 
         super().__init__(baseurl, session=session, **keywords)
 
