@@ -25,7 +25,7 @@ def _votable_error_message(response):
     """
     try:
         votable = votableparse(BytesIO(response.content), verify="ignore")
-    except Exception:
+    except (ValueError, requests.RequestException):
         return None
 
     for info in votable.iter_info():
@@ -213,7 +213,7 @@ class DALServiceError(DALProtocolError):
                 if content_type and 'text/plain' in content_type:
                     try:
                         message = f'{response.text} for {url}'
-                    except Exception:
+                    except requests.RequestException:
                         pass
                 elif content_type and 'xml' in content_type:
                     votable_message = _votable_error_message(response)
