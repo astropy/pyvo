@@ -1459,7 +1459,10 @@ class TestTAPService:
                 job.wait(timeout=0.2)
 
         assert sleep_calls
-        assert all(seconds <= 0.2 for seconds in sleep_calls)
+        # Small tolerance for float rounding.
+        # On Windows (t + 0.2) - t can come
+        # out a tiny bit above 0.2.
+        assert max(sleep_calls) <= 0.2 + 0.000001
 
         job.delete()
 
