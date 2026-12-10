@@ -9,7 +9,6 @@ Enhancements and Fixes
   override a TAP protocol parameter (``REQUEST``, ``QUERY``, ``LANG`` or
   ``UPLOAD``). [#797]
 
-
 Deprecations and Removals
 -------------------------
 
@@ -17,7 +16,8 @@ Deprecations and Removals
 1.10.1 (unreleased)
 ===================
 
-- No changes yet.
+- ``DALServiceError`` now shows the error message from a VOTable error
+  response (its ``QUERY_STATUS`` INFO). [#798]
 
 
 

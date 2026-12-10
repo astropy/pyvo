@@ -11,6 +11,8 @@ from io import BytesIO
 from os import listdir
 
 import pytest
+import requests
+import requests_mock
 
 import numpy as np
 
@@ -35,6 +37,13 @@ from astropy.utils.data import get_pkg_data_contents, get_pkg_data_filename
 
 get_pkg_data_contents = partial(
     get_pkg_data_contents, package=__package__, encoding='binary')
+
+VOTABLE_ERROR_DOC = b"""<?xml version="1.0" encoding="utf-8"?>
+<VOTABLE version="1.4" xmlns="http://www.ivoa.net/xml/VOTable/v1.3">
+ <RESOURCE type="results">
+  <INFO name="QUERY_STATUS" value="ERROR">Field UPLOAD: Syntax error in UPLOAD parameter (near 3)</INFO>
+ </RESOURCE>
+</VOTABLE>"""
 
 
 @pytest.fixture()
@@ -238,6 +247,19 @@ class TestDALService:
         with pytest.raises(DALServiceError) as exc_info:
             query.raise_if_error()
         assert 'No intersection between cutout and image' in str(exc_info.value)
+
+    def test_error_body_readable(self):
+        query = DALQuery('http://example.com/query/plaintext_error')
+        stream = query.execute_stream()
+        assert stream.read() == b'No intersection between cutout and image'
+
+    def test_sync_votable_error_raises_query_error(self):
+        with requests_mock.Mocker() as rm:
+            rm.get('http://example.com/query/votable_error',
+                   content=VOTABLE_ERROR_DOC, status_code=500,
+                   headers={'Content-Type': 'application/x-votable+xml'})
+            with pytest.raises(DALQueryError, match="Syntax error in UPLOAD"):
+                DALService('http://example.com/query/votable_error').search()
 
     def test_query_exception(self):
         service = DALService('http://example.com/query/errorstatus')
@@ -636,3 +658,49 @@ class TestUpload:
 
         with pytest.raises(ValueError):
             upload.fileobj()
+
+
+def _http_error(content, content_type, status_code=500):
+    response = requests.models.Response()
+    response.status_code = status_code
+    response.headers['Content-Type'] = content_type
+    response._content = content
+    return requests.exceptions.HTTPError(
+        f"{status_code} Server Error", response=response)
+
+
+class TestFromExcept:
+    URL = 'http://example.com/tap/async'
+
+    @pytest.mark.parametrize("content_type", [
+        "application/x-votable+xml", "text/xml;content=x-votable"])
+    def test_votable_message(self, content_type):
+        exc = DALServiceError.from_except(
+            _http_error(VOTABLE_ERROR_DOC, content_type), self.URL)
+        assert exc.code == 500
+        assert str(exc) == (
+            "Field UPLOAD: Syntax error in UPLOAD parameter (near 3)"
+            f" for {self.URL}")
+
+    @pytest.mark.parametrize("content", [
+        b"<html><body>Oops</body></html>",
+        b"<VOTABLE version='1.4'><RESOURCE type='results'>"
+        b"<INFO name='QUERY_STATUS' value='OK'/></RESOURCE></VOTABLE>",
+        b"<VOTABLE version='1.4'><RESOURCE type='results'>"
+        b"<INFO value='ERROR'>no name</INFO></RESOURCE></VOTABLE>",
+    ])
+    def test_unusable_xml_falls_back(self, content):
+        exc = DALServiceError.from_except(
+            _http_error(content, "text/xml"), self.URL)
+        assert exc.code == 500
+        assert str(exc) == "500 Server Error"
+
+    def test_other_info_before_error(self):
+        content = (
+            b"<VOTABLE version='1.4'><RESOURCE type='results'>"
+            b"<INFO value='x'>Something else</INFO>"
+            b"<INFO name='QUERY_STATUS' value='ERROR'>error</INFO>"
+            b"</RESOURCE></VOTABLE>")
+        exc = DALServiceError.from_except(
+            _http_error(content, "text/xml"), self.URL)
+        assert str(exc) == f"error for {self.URL}"

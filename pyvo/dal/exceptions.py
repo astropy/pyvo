@@ -9,10 +9,29 @@ __all__ = [
 import re
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from io import BytesIO
 
 import requests
 
+from astropy.io.votable import parse as votableparse
 from astropy.utils.exceptions import AstropyUserWarning
+
+
+def _votable_error_message(response):
+    """
+    return the error message from a VOTable error document, i.e. the
+    content of its QUERY_STATUS INFO with value ERROR, or None if the
+    response isn't a VOTable.
+    """
+    try:
+        votable = votableparse(BytesIO(response.content), verify="ignore")
+    except (ValueError, requests.RequestException):
+        return None
+
+    for info in votable.iter_info():
+        if (info.name or "").lower() == "query_status" and info.value == "ERROR":
+            return info.content
+    return None
 
 
 class DALAccessError(Exception):
@@ -192,9 +211,14 @@ class DALServiceError(DALProtocolError):
 
                 content_type = response.headers.get('content-type', None)
                 if content_type and 'text/plain' in content_type:
-                    message = f'{response.text} for {url}'
-
-            # TODO votable handling
+                    try:
+                        message = f'{response.text} for {url}'
+                    except requests.RequestException:
+                        pass
+                elif content_type and 'xml' in content_type:
+                    votable_message = _votable_error_message(response)
+                    if votable_message:
+                        message = f'{votable_message} for {url}'
 
             return DALServiceError(message, code, exc, url)
         elif isinstance(exc, Exception):
