@@ -34,6 +34,23 @@ def _votable_error_message(response):
     return None
 
 
+def _response_error_message(response):
+    """
+    return the error message in an HTTP error response body: the text of a
+    plain text or JSON body, the QUERY_STATUS message of a VOTable error
+    document, or None.
+    """
+    content_type = response.headers.get('content-type', '')
+    if 'text/plain' in content_type or 'application/json' in content_type:
+        try:
+            return response.text
+        except requests.RequestException:
+            return None
+    if 'xml' in content_type:
+        return _votable_error_message(response)
+    return None
+
+
 class DALAccessError(Exception):
     """
     a base class for failures while accessing a DAL service
@@ -209,16 +226,9 @@ class DALServiceError(DALProtocolError):
                 if code == 429:
                     return DALRateLimitError.from_response(response, exc, url)
 
-                content_type = response.headers.get('content-type', None)
-                if content_type and 'text/plain' in content_type:
-                    try:
-                        message = f'{response.text} for {url}'
-                    except requests.RequestException:
-                        pass
-                elif content_type and 'xml' in content_type:
-                    votable_message = _votable_error_message(response)
-                    if votable_message:
-                        message = f'{votable_message} for {url}'
+                response_message = _response_error_message(response)
+                if response_message:
+                    message = f"{response_message} for {url}"
 
             return DALServiceError(message, code, exc, url)
         elif isinstance(exc, Exception):
@@ -322,10 +332,9 @@ class DALRateLimitError(DALServiceError):
             retry_after_seconds, retry_after_date = cls._parse_retry_after(
                 retry_after_raw)
 
+        message = _response_error_message(response) or "Rate limit exceeded (HTTP 429)"
         if url:
-            message = f"Rate limit exceeded (HTTP 429) for {url}"
-        else:
-            message = "Rate limit exceeded (HTTP 429)"
+            message += f" for {url}"
 
         if retry_after_seconds is not None:
             message += f". Retry after {retry_after_seconds} seconds"

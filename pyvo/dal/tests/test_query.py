@@ -19,7 +19,8 @@ import numpy as np
 import platform
 
 from pyvo.dal.query import DALService, DALQuery, DALResults, Record, Upload
-from pyvo.dal.exceptions import DALServiceError, DALQueryError, DALFormatError, DALOverflowWarning
+from pyvo.dal.exceptions import (DALServiceError, DALQueryError, DALFormatError,
+                                 DALOverflowWarning, DALRateLimitError)
 from pyvo.version import version
 
 from astropy.table import Table, QTable
@@ -392,6 +393,22 @@ class TestDALResults:
             DALResults.from_result_url(
                 'http://example.com/query/missingresource')
 
+    def test_from_result_url_http_error(self):
+        url = 'http://example.com/query/plaintext_error'
+        with pytest.raises(DALServiceError) as exc_info:
+            DALResults.from_result_url(url)
+        assert exc_info.value.code == 500
+        assert str(exc_info.value) == f'No intersection between cutout and image for {url}'
+
+    @pytest.mark.parametrize("exc", [requests.ConnectionError, requests.Timeout])
+    def test_from_result_url_network_error(self, mocker, exc):
+        url = 'http://example.com/query/unreachable'
+        with mocker.register_uri('GET', url, exc=exc):
+            with pytest.raises(DALServiceError) as exc_info:
+                DALResults.from_result_url(url)
+        assert isinstance(exc_info.value.cause, exc)
+        assert exc_info.value.code == 0
+
     def test_init_missingcolumns(self):
         with pytest.raises(DALFormatError):
             DALResults.from_result_url(
@@ -704,3 +721,17 @@ class TestFromExcept:
         exc = DALServiceError.from_except(
             _http_error(content, "text/xml"), self.URL)
         assert str(exc) == f"error for {self.URL}"
+
+    def test_json_message(self):
+        exc = DALServiceError.from_except(
+            _http_error(b'{"detail": "Bad request"}', "application/json", 400), self.URL)
+        assert exc.code == 400
+        assert str(exc) == f'{{"detail": "Bad request"}} for {self.URL}'
+
+    def test_rate_limit_message(self):
+        exc = DALServiceError.from_except(
+            _http_error(VOTABLE_ERROR_DOC, "application/x-votable+xml", 429), self.URL)
+        assert isinstance(exc, DALRateLimitError)
+        assert str(exc) == (
+            "Field UPLOAD: Syntax error in UPLOAD parameter (near 3)"
+            f" for {self.URL}")

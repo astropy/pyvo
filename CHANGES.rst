@@ -19,6 +19,12 @@ Deprecations and Removals
 - ``DALServiceError`` now shows the error message from a VOTable error
   response (its ``QUERY_STATUS`` INFO). [#798]
 
+- ``DALResults.from_result_url`` raises ``DALServiceError`` for any failed
+  request (HTTP, network or invalid URL errors) instead of trying to parse
+  the error body as a VOTable. ``DALServiceError`` also shows JSON error
+  bodies, and ``DALRateLimitError`` now includes the error message from the
+  response. [#799]
+
 
 
 1.10 (2026-11-04)
