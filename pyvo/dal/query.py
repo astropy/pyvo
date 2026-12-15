@@ -291,7 +291,13 @@ class DALResults:
     @classmethod
     @stream_decode_content
     def _from_result_url(cls, result_url, session):
-        return session.get(result_url, stream=True).raw
+        try:
+            response = session.get(result_url, stream=True)
+            response.raise_for_status()
+        except requests.RequestException as ex:
+            raise DALServiceError.from_except(ex, result_url)
+
+        return response.raw
 
     @classmethod
     def from_result_url(cls, result_url, *, session=None):
