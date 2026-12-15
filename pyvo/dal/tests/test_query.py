@@ -735,3 +735,12 @@ class TestFromExcept:
         assert str(exc) == (
             "Field UPLOAD: Syntax error in UPLOAD parameter (near 3)"
             f" for {self.URL}")
+
+    def test_unreadable_body_falls_back(self, monkeypatch):
+        def broken_text(self):
+            raise requests.exceptions.ChunkedEncodingError("Connection broken")
+
+        monkeypatch.setattr(requests.models.Response, 'text', property(broken_text))
+        exc = DALServiceError.from_except(_http_error(b'', 'text/plain'), self.URL)
+        assert exc.code == 500
+        assert str(exc) == "500 Server Error"
