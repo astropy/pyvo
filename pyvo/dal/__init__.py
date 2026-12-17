@@ -13,7 +13,9 @@ from .sia2 import SIA2Service, SIA2Query, SIA2Results, ObsCoreRecord
 from .ssa import SSAService, SSAQuery, SSAResults, SSARecord
 from .sla import SLAService, SLAQuery, SLAResults, SLARecord
 from .scs import SCSService, SCSQuery, SCSResults, SCSRecord
-from .tap import TAPService, TAPQuery, TAPResults, AsyncTAPJob, DEFAULT_JOB_POLL_TIMEOUT, DEFAULT_JOB_WAIT_TIMEOUT
+from .tap import (
+    TAPService, TAPQuery, TAPResults, AsyncTAPJob,
+    DEFAULT_JOB_POLL_TIMEOUT, DEFAULT_JOB_WAIT_TIMEOUT, DEFAULT_JOB_QUEUE_TIMEOUT)
 from .adhoc import DATALINK_BATCH_CALL_SIZE
 
 
@@ -33,5 +35,5 @@ __all__ = [
     "AsyncTAPJob",
     "DALAccessError", "DALProtocolError", "DALFormatError", "DALServiceError",
     "DALQueryError", "DALOverflowWarning", "DALRateLimitError", "DALJobTimeoutError",
-    "DEFAULT_JOB_POLL_TIMEOUT", "DEFAULT_JOB_WAIT_TIMEOUT",
+    "DEFAULT_JOB_POLL_TIMEOUT", "DEFAULT_JOB_WAIT_TIMEOUT", "DEFAULT_JOB_QUEUE_TIMEOUT",
     "DATALINK_BATCH_CALL_SIZE"]

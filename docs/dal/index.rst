@@ -258,6 +258,15 @@ the result in one call:
 
     >>> result = tap_service.run_async(ex_query)
 
+By default, ``run_async()`` and ``AsyncTAPJob.wait()`` allow up to one hour
+while a job is queued (``queue_timeout``) and then the job's
+``executionDuration`` plus 60 seconds once it starts executing (or 600 seconds
+if the duration is unlimited or unset). For long-running queries or busy
+services, pass a larger ``timeout`` or ``queue_timeout`` (or ``None`` for no
+limit). If a timeout occurs, ``DALJobTimeoutError`` is raised with the still-running
+job attached as ``exc.job``, so you can call ``exc.job.wait()`` to keep waiting
+and retrieve the results.
+
 For more control over the job lifecycle, for example to set a
 custom execution time limit, inspect the job URL, or manage the job
 manually you can use the ``submit_job()`` workflow  instead.  This submits an

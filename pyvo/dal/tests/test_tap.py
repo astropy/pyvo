@@ -664,9 +664,17 @@ class TestTAPService:
     @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W27")
     @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W48")
     @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W06")
-    def test_run_async_uses_timeout_from_capabilities(self, monkeypatch):
+    def test_run_async_uses_timeout_from_capabilities_when_job_unset(self, monkeypatch):
 
         service = TAPService('http://example.com/tap')
+        orig_create = AsyncTAPJob.create
+
+        def create_without_duration(*args, **kwargs):
+            job = orig_create(*args, **kwargs)
+            job._job._executionduration = None
+            return job
+
+        monkeypatch.setattr(AsyncTAPJob, "create", staticmethod(create_without_duration))
         mock_wait = Mock(return_value=Mock(
             phase='COMPLETED', raise_if_error=Mock(), result=Mock()))
         monkeypatch.setattr(AsyncTAPJob, "wait", mock_wait)
@@ -680,7 +688,72 @@ class TestTAPService:
         monkeypatch.setattr(service, "get_tap_capability", Mock(return_value=mock_cap))
 
         service.run_async("SELECT * FROM ivoa.obscore", delete=False)
-        mock_wait.assert_called_once_with(timeout=7200.0)
+        mock_wait.assert_called_once_with(timeout=7260.0)
+
+    @pytest.mark.usefixtures('async_fixture')
+    @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W27")
+    @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W48")
+    @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W06")
+    def test_run_async_forwards_explicit_none_timeouts(self, monkeypatch):
+        service = TAPService('http://example.com/tap')
+        mock_wait = Mock(return_value=Mock(
+            phase='COMPLETED', raise_if_error=Mock(), result=Mock()))
+        monkeypatch.setattr(AsyncTAPJob, "wait", mock_wait)
+
+        service.run_async(
+            "SELECT * FROM ivoa.obscore", delete=False,
+            timeout=None, queue_timeout=None)
+        mock_wait.assert_called_once_with(timeout=None, queue_timeout=None)
+
+    @pytest.mark.usefixtures('async_fixture')
+    def test_run_async_timeout_leaves_job_and_attaches_to_error(self, monkeypatch):
+        monkeypatch.setattr('pyvo.dal.tap.sleep', lambda seconds: None)
+        service = TAPService('http://example.com/tap')
+        mock_delete = Mock()
+        monkeypatch.setattr(AsyncTAPJob, "delete", mock_delete)
+
+        orig_create = AsyncTAPJob.create
+        created_jobs = []
+
+        def track_create(*args, **kwargs):
+            job = orig_create(*args, **kwargs)
+            created_jobs.append(job)
+            return job
+
+        monkeypatch.setattr(AsyncTAPJob, "create", staticmethod(track_create))
+
+        with requests_mock.Mocker(real_http=False) as rm:
+            job_url = 'http://example.com/tap/async/timeout-job'
+            rm.post(
+                'http://example.com/tap/async',
+                status_code=303,
+                headers={'Location': job_url})
+            rm.post(f'{job_url}/phase', status_code=200)
+            rm.get(job_url, [
+                {'content': get_index_job("PENDING")},
+                {'content': get_index_job("EXECUTING")},
+                {'content': get_index_job("EXECUTING")},
+            ])
+
+            clock = [0.0]
+
+            def fake_monotonic():
+                clock[0] += 0.2
+                return clock[0]
+
+            monkeypatch.setattr('pyvo.dal.tap.time.monotonic', fake_monotonic)
+
+            with pytest.raises(DALJobTimeoutError) as excinfo:
+                service.run_async(
+                    "SELECT * FROM ivoa.obscore", delete=True, timeout=0.1)
+
+        mock_delete.assert_not_called()
+        assert excinfo.value.job is created_jobs[0]
+
+        with requests_mock.Mocker() as rm:
+            rm.get(excinfo.value.job.url, content=get_index_job("COMPLETED"))
+            resumed = excinfo.value.job.wait()
+            assert resumed._job.phase == "COMPLETED"
 
     @pytest.mark.usefixtures('async_fixture')
     @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W27")
@@ -1420,6 +1493,7 @@ class TestTAPService:
 
         assert rm.call_count >= 1
         assert isinstance(excinfo.value, DALServiceError)
+        assert excinfo.value.job is job
         assert "EXECUTING" in str(excinfo.value)
         assert "HTTPSConnectionPool" not in str(excinfo.value)
 
@@ -1439,6 +1513,93 @@ class TestTAPService:
 
         wait_sent = int(rm.request_history[0].qs['wait'][0])
         assert 1 <= wait_sent < 10
+        assert rm.request_history[0].timeout == wait_sent + 10
+
+        job.delete()
+
+    @pytest.mark.usefixtures('async_fixture')
+    def test_wait_queue_time_does_not_consume_execution_timeout(self, monkeypatch):
+        clock = [0.0]
+
+        def fake_monotonic():
+            return clock[0]
+
+        def fake_sleep(seconds):
+            clock[0] += seconds
+
+        monkeypatch.setattr('pyvo.dal.tap.time.monotonic', fake_monotonic)
+        monkeypatch.setattr('pyvo.dal.tap.sleep', fake_sleep)
+
+        service = TAPService('http://example.com/tap')
+        job = service.submit_job("SELECT * FROM ivoa.obscore")
+        job.run()
+
+        # Spend well over execution timeout (5s) in QUEUED before executing and completing.
+        responses = [
+            {'content': get_index_job("QUEUED")},
+            {'content': get_index_job("QUEUED")},
+            {'content': get_index_job("QUEUED")},
+            {'content': get_index_job("QUEUED")},
+            {'content': get_index_job("QUEUED")},
+            {'content': get_index_job("QUEUED")},
+            {'content': get_index_job("EXECUTING")},
+            {'content': get_index_job("EXECUTING")},
+            {'content': get_index_job("COMPLETED")},
+        ]
+        with requests_mock.Mocker() as rm:
+            rm.get(job.url, responses)
+            job.wait(timeout=5, queue_timeout=100)
+
+        assert job._job.phase == "COMPLETED"
+        assert clock[0] > 5
+
+        job.delete()
+
+    @pytest.mark.usefixtures('async_fixture')
+    def test_wait_queue_timeout_raises_job_timeout_error(self, monkeypatch):
+        clock = [0.0]
+
+        def fake_monotonic():
+            return clock[0]
+
+        def fake_sleep(seconds):
+            clock[0] += max(seconds, 1.0)
+
+        monkeypatch.setattr('pyvo.dal.tap.time.monotonic', fake_monotonic)
+        monkeypatch.setattr('pyvo.dal.tap.sleep', fake_sleep)
+
+        service = TAPService('http://example.com/tap')
+        job = service.submit_job("SELECT * FROM ivoa.obscore")
+        job.run()
+
+        with requests_mock.Mocker() as rm:
+            rm.get(job.url, content=get_index_job("QUEUED"))
+            with pytest.raises(DALJobTimeoutError) as excinfo:
+                job.wait(timeout=60, queue_timeout=3)
+
+        assert excinfo.value.job is job
+        assert "QUEUED" in str(excinfo.value)
+
+        job.delete()
+
+    @pytest.mark.usefixtures('async_fixture')
+    def test_wait_default_timeout_uses_job_execution_duration(self):
+        service = TAPService('http://example.com/tap')
+        job = service.submit_job("SELECT * FROM ivoa.obscore")
+
+        # Job fixture has executionDuration=3600s -> 3600 + 60
+        assert job._resolve_execution_timeout(dal.tap._UNSET) == 3660.0
+
+        # Unlimited (0) falls back to DEFAULT_JOB_WAIT_TIMEOUT
+        job._job.executionduration = 0
+        assert job._resolve_execution_timeout(dal.tap._UNSET) == dal.DEFAULT_JOB_WAIT_TIMEOUT
+
+        # Unset (None) falls back to DEFAULT_JOB_WAIT_TIMEOUT
+        job._job._executionduration = None
+        assert job._resolve_execution_timeout(dal.tap._UNSET) == dal.DEFAULT_JOB_WAIT_TIMEOUT
+
+        # Explicit None stays None (unlimited)
+        assert job._resolve_execution_timeout(None) is None
 
         job.delete()
 
@@ -2047,6 +2208,7 @@ class TestRateLimitError:
 def test_public_constants_accessible_from_dal():
     assert isinstance(dal.DEFAULT_JOB_POLL_TIMEOUT, (int, float))
     assert isinstance(dal.DEFAULT_JOB_WAIT_TIMEOUT, (int, float))
+    assert isinstance(dal.DEFAULT_JOB_QUEUE_TIMEOUT, (int, float))
     assert isinstance(dal.DATALINK_BATCH_CALL_SIZE, int)
 
 

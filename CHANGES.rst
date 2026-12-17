@@ -9,6 +9,14 @@ Enhancements and Fixes
   override a TAP protocol parameter (``REQUEST``, ``QUERY``, ``LANG`` or
   ``UPLOAD``). [#797]
 
+- Separate async TAP wait timeouts into ``queue_timeout`` (defaulting to 3600s
+  while queued) and ``timeout`` (counting only once ``EXECUTING``, defaulting
+  to the job's ``executionDuration`` plus 60s or ``DEFAULT_JOB_WAIT_TIMEOUT``
+  if unlimited or unset), with ``None`` meaning no limit in both
+  ``TAPService.run_async()`` and ``AsyncTAPJob.wait()``. Attach the timed-out
+  job to ``DALJobTimeoutError.job`` and give UWS ``WAIT`` polls a 10s read
+  margin. [#796]
+
 Deprecations and Removals
 -------------------------
 
