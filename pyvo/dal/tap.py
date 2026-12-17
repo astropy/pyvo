@@ -53,11 +53,27 @@ TRANSIENT_ERRORS = (requests.exceptions.ConnectionError,
 # Default timeout (in seconds) for job status polling requests.
 DEFAULT_JOB_POLL_TIMEOUT = 10
 
-# Default timeout (in seconds) for overall job wait.
+# Default timeout (in seconds) for overall job wait, used when the job does
+# not report an executionDuration.
 DEFAULT_JOB_WAIT_TIMEOUT = 600.
 
 # Max time (in seconds) to block on a single job-status poll.
 MAX_JOB_POLL_BLOCK = 60.
+
+# Time (in seconds) added to a job's executionDuration for the default wait.
+# Used as a buffer so that service can report its own timeout before the client gives up.
+_JOB_WAIT_MARGIN = 60.
+
+
+class _DefaultTimeout:
+    """Used as default timeout of `~pyvo.dal.AsyncTAPJob.wait`, which is
+    derived from the job's executionDuration."""
+
+    def __repr__(self):
+        return "<from executionDuration>"
+
+
+_DEFAULT_TIMEOUT = _DefaultTimeout()
 
 
 def _from_ivoa_format(datetime_str):
@@ -365,9 +381,10 @@ class TAPService(DALService, AvailabilityMixin, CapabilityMixin):
         delete : bool
             delete the job after fetching the results
         timeout : float or None
-            maximum time to wait for job completion in seconds. If None,
-            uses the service's advertised async executionDuration,
-            (if available) otherwise use ``DEFAULT_JOB_WAIT_TIMEOUT``.
+            total time to wait for job completion, in seconds. If None
+            (the default), uses the same default as
+            `~pyvo.dal.AsyncTAPJob.wait`, based on the job's
+            executionDuration.
 
         Returns
         -------
@@ -389,11 +406,7 @@ class TAPService(DALService, AvailabilityMixin, CapabilityMixin):
         AsyncTAPJob
         """
         if timeout is None:
-            try:
-                limit = self.get_tap_capability().get_executionduration('async')
-                timeout = float(limit.default) if limit and limit.default else DEFAULT_JOB_WAIT_TIMEOUT
-            except DALServiceError:
-                timeout = DEFAULT_JOB_WAIT_TIMEOUT
+            timeout = _DEFAULT_TIMEOUT
 
         job = AsyncTAPJob.create(
             self.baseurl, query, language=language, maxrec=maxrec, uploads=uploads,
@@ -776,7 +789,7 @@ class AsyncTAPJob:
         """
         if timeout is None:
             timeout = (
-                DEFAULT_JOB_WAIT_TIMEOUT if wait_for_statechange
+                MAX_JOB_POLL_BLOCK if wait_for_statechange
                 else DEFAULT_JOB_POLL_TIMEOUT
             )
         try:
@@ -1038,7 +1051,7 @@ class AsyncTAPJob:
 
         return self
 
-    def wait(self, *, phases=None, timeout=DEFAULT_JOB_WAIT_TIMEOUT):
+    def wait(self, *, phases=None, timeout=_DEFAULT_TIMEOUT):
         """
         waits for the job to reach the given phases.
 
@@ -1047,9 +1060,12 @@ class AsyncTAPJob:
         phases : list
             phases to wait for
         timeout : float or None
-            total time budget to wait, in seconds. Defaults to
-            ``DEFAULT_JOB_WAIT_TIMEOUT``. If explicitly set to None,
-            waits indefinitely.
+            total time budget to wait, in seconds. Defaults to the job's
+            executionDuration plus a 60 second margin. If the executionDuration
+            is 0 (no limit), waits indefinitely, and if the job does not
+            report one, uses ``DEFAULT_JOB_WAIT_TIMEOUT``.
+            Queue time is not included in executionDuration.
+            If explicitly set to None, waits indefinitely.
 
         Raises
         ------
@@ -1060,6 +1076,9 @@ class AsyncTAPJob:
         """
         if not phases:
             phases = {"COMPLETED", "ABORTED", "ERROR"}
+
+        if timeout is _DEFAULT_TIMEOUT:
+            timeout = self._default_wait_timeout()
 
         interval = 1.0
         increment = 1.2
@@ -1094,6 +1113,18 @@ class AsyncTAPJob:
             interval = min(120, interval * increment)
 
         return self
+
+    def _default_wait_timeout(self):
+        """
+        the default total wait budget of `wait`, in seconds
+        """
+        duration = self._job.executionduration
+        if duration is None:
+            return DEFAULT_JOB_WAIT_TIMEOUT
+        if duration.sec <= 0:
+            # 0 means the service imposes no limit
+            return None
+        return duration.sec + _JOB_WAIT_MARGIN
 
     def delete(self):
         """
