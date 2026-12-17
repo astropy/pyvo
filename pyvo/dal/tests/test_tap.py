@@ -18,6 +18,7 @@ import requests
 import requests_mock
 
 from pyvo import dal
+from pyvo.dal import tap
 from pyvo.dal.tap import escape, search, AsyncTAPJob, TAPService
 from pyvo.dal import (
     DALQueryError, DALServiceError, DALOverflowWarning, DALRateLimitError,
@@ -27,7 +28,6 @@ from pyvo.io.uws.tree import Parameter, Result, ErrorSummary, Message
 from pyvo.auth.authsession import AuthSession
 from pyvo.io.vosi.exceptions import VOSIError
 from pyvo.utils import prototype
-from pyvo.io.vosi.tapregext import TimeLimits, TableAccess
 
 from astropy.time import Time, TimeDelta
 
@@ -664,23 +664,19 @@ class TestTAPService:
     @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W27")
     @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W48")
     @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W06")
-    def test_run_async_uses_timeout_from_capabilities(self, monkeypatch):
-
+    @pytest.mark.parametrize("kwargs, expected", [
+        ({}, tap._DEFAULT_TIMEOUT),
+        ({"timeout": None}, tap._DEFAULT_TIMEOUT),
+        ({"timeout": 30}, 30),
+    ])
+    def test_run_async_timeout_passed_to_wait(self, monkeypatch, kwargs, expected):
         service = TAPService('http://example.com/tap')
         mock_wait = Mock(return_value=Mock(
             phase='COMPLETED', raise_if_error=Mock(), result=Mock()))
         monkeypatch.setattr(AsyncTAPJob, "wait", mock_wait)
 
-        async_limit = TimeLimits()
-        async_limit.for_mode = 'async'
-        async_limit._default = 7200
-
-        mock_cap = Mock(spec=TableAccess)
-        mock_cap.get_executionduration = Mock(return_value=async_limit)
-        monkeypatch.setattr(service, "get_tap_capability", Mock(return_value=mock_cap))
-
-        service.run_async("SELECT * FROM ivoa.obscore", delete=False)
-        mock_wait.assert_called_once_with(timeout=7200.0)
+        service.run_async("SELECT * FROM ivoa.obscore", delete=False, **kwargs)
+        mock_wait.assert_called_once_with(timeout=expected)
 
     @pytest.mark.usefixtures('async_fixture')
     @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W27")
@@ -1465,6 +1461,60 @@ class TestTAPService:
         assert max(sleep_calls) <= 0.2 + 0.000001
 
         job.delete()
+
+    @staticmethod
+    def _job_with_duration(duration, phase="EXECUTING"):
+        """
+        An AsyncTAPJob whose job document has the given executionDuration,
+        or none at all if duration is None.
+        """
+        element = ('' if duration is None
+                   else f'<uws:executionDuration>{duration}</uws:executionDuration>')
+        doc = get_index_job(phase).replace(
+            b'<uws:executionDuration>14400</uws:executionDuration>',
+            element.encode())
+        url = 'http://example.com/tap/async/duration-job'
+        with requests_mock.Mocker() as rm:
+            rm.get(url, content=doc)
+            return AsyncTAPJob(url)
+
+    @pytest.mark.parametrize("duration, expected", [
+        (3600, 3600 + tap._JOB_WAIT_MARGIN),
+        (0, None),
+        (None, tap.DEFAULT_JOB_WAIT_TIMEOUT),
+    ])
+    def test_default_wait_timeout(self, duration, expected):
+        job = self._job_with_duration(duration)
+        assert job._default_wait_timeout() == expected
+
+    def test_default_wait_timeout_reads_module_constant(self, monkeypatch):
+        monkeypatch.setattr(tap, 'DEFAULT_JOB_WAIT_TIMEOUT', 5.)
+        job = self._job_with_duration(None)
+        assert job._default_wait_timeout() == 5.
+
+    @pytest.mark.parametrize("timeout", [10, None])
+    def test_wait_explicit_timeout_skips_default(self, monkeypatch, timeout):
+        mock_default = Mock()
+        monkeypatch.setattr(AsyncTAPJob, '_default_wait_timeout', mock_default)
+
+        job = self._job_with_duration(3600)
+        with requests_mock.Mocker() as rm:
+            rm.get(job.url, content=get_index_job("COMPLETED"))
+            job.wait(timeout=timeout)
+
+        mock_default.assert_not_called()
+
+    def test_wait_uses_default_timeout(self, monkeypatch):
+        monkeypatch.setattr('pyvo.dal.tap.sleep', lambda seconds: None)
+        monkeypatch.setattr(AsyncTAPJob, '_default_wait_timeout', lambda self: 0.2)
+
+        job = self._job_with_duration(3600)
+        with requests_mock.Mocker() as rm:
+            rm.get(job.url, content=get_index_job("EXECUTING"))
+            with pytest.raises(DALJobTimeoutError) as excinfo:
+                job.wait()
+
+        assert "within 0.2s" in str(excinfo.value)
 
 
 @pytest.mark.usefixtures("tapservice")

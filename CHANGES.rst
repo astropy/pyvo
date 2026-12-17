@@ -25,6 +25,14 @@ Deprecations and Removals
   bodies, and ``DALRateLimitError`` now includes the error message from the
   response. [#799]
 
+- Fix ``AsyncTAPJob.wait()`` giving up on long running jobs after 600 s
+  since 1.10. ``wait()`` and ``TAPService.run_async()`` now default to the
+  job's ``executionDuration`` plus a 60 s margin. Jobs with an
+  ``executionDuration`` of 0 (no limit) are waited on indefinitely, and jobs
+  that don't report one fall back to ``DEFAULT_JOB_WAIT_TIMEOUT``.
+  ``run_async()`` no longer reads the limit from the service capabilities.
+  [#801]
+
 
 
 1.10 (2026-11-04)
