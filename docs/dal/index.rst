@@ -627,7 +627,7 @@ When you invoke ``submit_job`` you will get a job object.
 .. note::
     Currently, only `pyvo.dal.tap.TAPService` supports server-side jobs.
 
-This job is not yet running yet. To start it invoke ``run``
+This job is not running yet. To start it invoke ``run``
 
 .. doctest-remote-data::
 
@@ -669,20 +669,6 @@ Besides ``run`` there are also several other job control methods:
     The destruction time can be obtained and changed with
     :py:attr:`~pyvo.dal.AsyncTAPJob.destruction`
 
-Job polling timeout
--------------------
-When polling for job status, pyVO uses a default timeout of 10 seconds for
-each request. Some services may occasionally respond slowly, causing
-``ReadTimeout`` errors during polling. If you experience intermittent timeout
-failures when polling job status, you can try increasing this timeout::
-
-    import pyvo.dal.tap
-    pyvo.dal.tap.DEFAULT_JOB_POLL_TIMEOUT = 30  # seconds
-
-This is a module-level setting that affects all follow-up async job operations.
-Note that a response time of 10 or more seconds for a status request
-would likely indicate that the service may be experiencing issues.
-
 Also, :py:class:`pyvo.dal.AsyncTAPJob` works as a context manager which
 takes care of this automatically:
 
@@ -692,6 +678,14 @@ takes care of this automatically:
     ...     job1.run()  # doctest: +IGNORE_OUTPUT
     >>> print('job1 deleted!')
     job1 deleted!
+
+Wait for the job to finish (see :ref:`pyvo-job-wait-timeout` for how to set
+a timeout):
+
+.. doctest-remote-data::
+
+    >>> job.wait()  # doctest: +IGNORE_OUTPUT
+    <pyvo.dal.tap.AsyncTAPJob object at 0x...>
 
 Check for errors in the job execution:
 
@@ -703,6 +697,37 @@ If the execution was successful, the resultset can be obtained using
 :py:meth:`~pyvo.dal.AsyncTAPJob.fetch_result`
 
 The result url is available under :py:attr:`~pyvo.dal.AsyncTAPJob.result_uri`
+
+.. _pyvo-job-wait-timeout:
+
+Job wait timeout
+----------------
+By default ``wait()`` (and ``run_async()``, which uses it) waits until the
+job finishes, however long that takes. To set a limit, pass a timeout
+in seconds::
+
+    job.wait(timeout=3600)
+
+When the timeout runs out it raises a ``DALJobTimeoutError``. The job itself
+keeps running on the service, so you can call ``wait()`` on it again, or
+pick it up later from its URL with ``AsyncTAPJob(url, session=session)``.
+Pass the same session you used for the service, otherwise an authenticated
+service will refuse the request.
+
+If the service stops responding to status requests, ``wait()`` keeps trying
+for 5 minutes and then raises a ``DALServiceError``, even without a timeout.
+
+Job polling timeout
+-------------------
+Each status request, such as reading ``job.phase``, uses a timeout of 10
+seconds. If a service occasionally responds slowly and you see
+``ReadTimeout`` errors from these calls, you can increase it::
+
+    import pyvo.dal.tap
+    pyvo.dal.tap.DEFAULT_JOB_POLL_TIMEOUT = 30  # seconds
+
+``wait()`` is not affected by this setting. A status request taking 10
+seconds or more usually means the service is having problems.
 
 .. _pyvo-resultsets:
 

@@ -53,11 +53,19 @@ TRANSIENT_ERRORS = (requests.exceptions.ConnectionError,
 # Default timeout (in seconds) for job status polling requests.
 DEFAULT_JOB_POLL_TIMEOUT = 10
 
-# Default timeout (in seconds) for overall job wait.
+# No longer used: wait() and run_async() wait until the job finishes
+# unless a timeout is passed. Kept for backwards compatibility and will be
+# deprecated in a future release.
 DEFAULT_JOB_WAIT_TIMEOUT = 600.
 
 # Max time (in seconds) to block on a single job-status poll.
 MAX_JOB_POLL_BLOCK = 60.
+
+# Time (in seconds) between the UWS WAIT we send and our request timeout.
+_JOB_POLL_WAIT_MARGIN = 10
+
+# Time (in seconds) wait() keeps retrying failed job polls before giving up.
+_MAX_JOB_POLL_FAILURE_TIME = 300.
 
 
 def _from_ivoa_format(datetime_str):
@@ -365,9 +373,8 @@ class TAPService(DALService, AvailabilityMixin, CapabilityMixin):
         delete : bool
             delete the job after fetching the results
         timeout : float or None
-            maximum time to wait for job completion in seconds. If None,
-            uses the service's advertised async executionDuration,
-            (if available) otherwise use ``DEFAULT_JOB_WAIT_TIMEOUT``.
+            total time to wait for job completion, in seconds.
+            If None (the default), waits until the job finishes.
 
         Returns
         -------
@@ -378,6 +385,8 @@ class TAPService(DALService, AvailabilityMixin, CapabilityMixin):
         ------
         DALServiceError
            for errors connecting to or communicating with the service
+        DALJobTimeoutError
+           if ``timeout`` is given and the job does not finish within it
         DALQueryError
            for errors either in the input query syntax or
            other user errors detected by the service
@@ -388,13 +397,6 @@ class TAPService(DALService, AvailabilityMixin, CapabilityMixin):
         --------
         AsyncTAPJob
         """
-        if timeout is None:
-            try:
-                limit = self.get_tap_capability().get_executionduration('async')
-                timeout = float(limit.default) if limit and limit.default else DEFAULT_JOB_WAIT_TIMEOUT
-            except DALServiceError:
-                timeout = DEFAULT_JOB_WAIT_TIMEOUT
-
         job = AsyncTAPJob.create(
             self.baseurl, query, language=language, maxrec=maxrec, uploads=uploads,
             session=self._session, **keywords)
@@ -776,14 +778,14 @@ class AsyncTAPJob:
         """
         if timeout is None:
             timeout = (
-                DEFAULT_JOB_WAIT_TIMEOUT if wait_for_statechange
+                MAX_JOB_POLL_BLOCK if wait_for_statechange
                 else DEFAULT_JOB_POLL_TIMEOUT
             )
         try:
             if wait_for_statechange:
                 # Return just before our read timeout: this gives us a 200
                 # with the current phase instead of a ReadTimeout
-                wait_secs = max(1, int(timeout) - 1)
+                wait_secs = max(1, int(timeout) - _JOB_POLL_WAIT_MARGIN)
                 response = self._session.get(
                     self.url, stream=True, timeout=timeout, params={
                         "WAIT": str(wait_secs)
@@ -1038,7 +1040,7 @@ class AsyncTAPJob:
 
         return self
 
-    def wait(self, *, phases=None, timeout=DEFAULT_JOB_WAIT_TIMEOUT):
+    def wait(self, *, phases=None, timeout=None):
         """
         waits for the job to reach the given phases.
 
@@ -1047,16 +1049,18 @@ class AsyncTAPJob:
         phases : list
             phases to wait for
         timeout : float or None
-            total time budget to wait, in seconds. Defaults to
-            ``DEFAULT_JOB_WAIT_TIMEOUT``. If explicitly set to None,
-            waits indefinitely.
+            total time budget to wait, in seconds.
+            If None (the default), waits until the job reaches one of
+            ``phases``.
 
         Raises
         ------
         DALJobTimeoutError
             if the job does not reach one of ``phases`` within ``timeout`` seconds
         DALServiceError
-            if the job is in a state that won't lead to an result
+            if the job is in a state that won't lead to a result, if a status
+            request fails with a non-transient error, or status requests
+            keep failing for too long
         """
         if not phases:
             phases = {"COMPLETED", "ABORTED", "ERROR"}
@@ -1069,18 +1073,31 @@ class AsyncTAPJob:
 
         deadline = time.monotonic() + (math.inf if timeout is None else timeout)
 
+        failing_since = None
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise DALJobTimeoutError(
                     f"job did not reach {sorted(phases)} within {timeout}s "
-                    f"(last known phase: {self._job.phase})", url=self.url)
+                    f"(last known phase: {self._job.phase}). The job may still be "
+                    f"running. To resume, use "
+                    f"AsyncTAPJob({self.url!r}, session=<your session>).wait()",
+                    url=self.url)
             try:
                 self._update(wait_for_statechange=True, timeout=min(MAX_JOB_POLL_BLOCK, remaining))
             except DALServiceError as ex:
                 if not isinstance(ex.cause, TRANSIENT_ERRORS):
                     raise
+                if failing_since is None:
+                    failing_since = time.monotonic()
+                if time.monotonic() - failing_since > _MAX_JOB_POLL_FAILURE_TIME:
+                    raise DALServiceError(
+                        f"could not get job status for {_MAX_JOB_POLL_FAILURE_TIME:.0f}s. The job may "
+                        f"still be running. To resume, use "
+                        f"AsyncTAPJob({self.url!r}, session=<your session>).wait()",
+                        cause=ex.cause, url=self.url) from ex
             else:
+                failing_since = None
                 # use the cached value
                 cur_phase = self._job.phase
                 if cur_phase not in active_phases:
