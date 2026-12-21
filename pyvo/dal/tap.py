@@ -64,8 +64,8 @@ MAX_JOB_POLL_BLOCK = 60.
 # Time (in seconds) between the UWS WAIT we send and our request timeout.
 _JOB_POLL_WAIT_MARGIN = 10
 
-# Max consecutive failed job polls to retry before wait() gives up.
-_MAX_JOB_POLL_RETRIES = 5
+# Time (in seconds) wait() keeps retrying failed job polls before giving up.
+_MAX_JOB_POLL_FAILURE_TIME = 300.
 
 
 def _from_ivoa_format(datetime_str):
@@ -1073,7 +1073,7 @@ class AsyncTAPJob:
 
         deadline = time.monotonic() + (math.inf if timeout is None else timeout)
 
-        failures = 0
+        failing_since = None
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -1088,15 +1088,16 @@ class AsyncTAPJob:
             except DALServiceError as ex:
                 if not isinstance(ex.cause, TRANSIENT_ERRORS):
                     raise
-                failures += 1
-                if failures > _MAX_JOB_POLL_RETRIES:
+                if failing_since is None:
+                    failing_since = time.monotonic()
+                if time.monotonic() - failing_since > _MAX_JOB_POLL_FAILURE_TIME:
                     raise DALServiceError(
-                        f"could not get job status after {failures} attempts. The job may "
+                        f"could not get job status for {_MAX_JOB_POLL_FAILURE_TIME:.0f}s. The job may "
                         f"still be running. To resume, use "
                         f"AsyncTAPJob({self.url!r}, session=<your session>).wait()",
                         cause=ex.cause, url=self.url) from ex
             else:
-                failures = 0
+                failing_since = None
                 # use the cached value
                 cur_phase = self._job.phase
                 if cur_phase not in active_phases:

@@ -714,8 +714,8 @@ pick it up later from its URL with ``AsyncTAPJob(url, session=session)``.
 Pass the same session you used for the service, otherwise an authenticated
 service will refuse the request.
 
-If the service stops responding to status requests, ``wait()`` gives up
-after a few attempts and raises a ``DALServiceError``, even without a timeout.
+If the service stops responding to status requests, ``wait()`` keeps trying
+for 5 minutes and then raises a ``DALServiceError``, even without a timeout.
 
 Job polling timeout
 -------------------
