@@ -53,27 +53,16 @@ TRANSIENT_ERRORS = (requests.exceptions.ConnectionError,
 # Default timeout (in seconds) for job status polling requests.
 DEFAULT_JOB_POLL_TIMEOUT = 10
 
-# Default timeout (in seconds) for overall job wait, used when the job does
-# not report an executionDuration.
+# No longer used: wait() and run_async() wait until the job finishes
+# unless a timeout is passed. Kept for backwards compatibility and will be
+# deprecated in a future release.
 DEFAULT_JOB_WAIT_TIMEOUT = 600.
 
 # Max time (in seconds) to block on a single job-status poll.
 MAX_JOB_POLL_BLOCK = 60.
 
-# Time (in seconds) added to a job's executionDuration for the default wait.
-# Used as a buffer so that service can report its own timeout before the client gives up.
-_JOB_WAIT_MARGIN = 60.
-
-
-class _DefaultTimeout:
-    """Used as default timeout of `~pyvo.dal.AsyncTAPJob.wait`, which is
-    derived from the job's executionDuration."""
-
-    def __repr__(self):
-        return "<from executionDuration>"
-
-
-_DEFAULT_TIMEOUT = _DefaultTimeout()
+# Max consecutive failed job polls to retry before wait() gives up.
+_MAX_JOB_POLL_RETRIES = 5
 
 
 def _from_ivoa_format(datetime_str):
@@ -381,10 +370,8 @@ class TAPService(DALService, AvailabilityMixin, CapabilityMixin):
         delete : bool
             delete the job after fetching the results
         timeout : float or None
-            total time to wait for job completion, in seconds. If None
-            (the default), uses the same default as
-            `~pyvo.dal.AsyncTAPJob.wait`, based on the job's
-            executionDuration.
+            total time to wait for job completion, in seconds.
+            If None (the default), waits until the job finishes.
 
         Returns
         -------
@@ -405,9 +392,6 @@ class TAPService(DALService, AvailabilityMixin, CapabilityMixin):
         --------
         AsyncTAPJob
         """
-        if timeout is None:
-            timeout = _DEFAULT_TIMEOUT
-
         job = AsyncTAPJob.create(
             self.baseurl, query, language=language, maxrec=maxrec, uploads=uploads,
             session=self._session, **keywords)
@@ -1051,7 +1035,7 @@ class AsyncTAPJob:
 
         return self
 
-    def wait(self, *, phases=None, timeout=_DEFAULT_TIMEOUT):
+    def wait(self, *, phases=None, timeout=None):
         """
         waits for the job to reach the given phases.
 
@@ -1060,12 +1044,9 @@ class AsyncTAPJob:
         phases : list
             phases to wait for
         timeout : float or None
-            total time budget to wait, in seconds. Defaults to the job's
-            executionDuration plus a 60 second margin. If the executionDuration
-            is 0 (no limit), waits indefinitely, and if the job does not
-            report one, uses ``DEFAULT_JOB_WAIT_TIMEOUT``.
-            Queue time is not included in executionDuration.
-            If explicitly set to None, waits indefinitely.
+            total time budget to wait, in seconds.
+            If None (the default), waits until the job reaches one of
+            ``phases``.
 
         Raises
         ------
@@ -1077,9 +1058,6 @@ class AsyncTAPJob:
         if not phases:
             phases = {"COMPLETED", "ABORTED", "ERROR"}
 
-        if timeout is _DEFAULT_TIMEOUT:
-            timeout = self._default_wait_timeout()
-
         interval = 1.0
         increment = 1.2
 
@@ -1088,18 +1066,28 @@ class AsyncTAPJob:
 
         deadline = time.monotonic() + (math.inf if timeout is None else timeout)
 
+        failures = 0
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise DALJobTimeoutError(
                     f"job did not reach {sorted(phases)} within {timeout}s "
-                    f"(last known phase: {self._job.phase})", url=self.url)
+                    f"(last known phase: {self._job.phase}). The job may still be "
+                    f"running. To resume, use AsyncTAPJob({self.url!r}).wait()",
+                    url=self.url)
             try:
                 self._update(wait_for_statechange=True, timeout=min(MAX_JOB_POLL_BLOCK, remaining))
             except DALServiceError as ex:
                 if not isinstance(ex.cause, TRANSIENT_ERRORS):
                     raise
+                failures += 1
+                if failures > _MAX_JOB_POLL_RETRIES:
+                    raise DALServiceError(
+                        f"could not get job status after {failures} attempts. The job may "
+                        f"still be running. To resume, use AsyncTAPJob({self.url!r}).wait()",
+                        cause=ex.cause, url=self.url) from ex
             else:
+                failures = 0
                 # use the cached value
                 cur_phase = self._job.phase
                 if cur_phase not in active_phases:
@@ -1113,18 +1101,6 @@ class AsyncTAPJob:
             interval = min(120, interval * increment)
 
         return self
-
-    def _default_wait_timeout(self):
-        """
-        the default total wait budget of `wait`, in seconds
-        """
-        duration = self._job.executionduration
-        if duration is None:
-            return DEFAULT_JOB_WAIT_TIMEOUT
-        if duration.sec <= 0:
-            # 0 means the service imposes no limit
-            return None
-        return duration.sec + _JOB_WAIT_MARGIN
 
     def delete(self):
         """

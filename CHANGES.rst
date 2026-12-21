@@ -26,12 +26,10 @@ Deprecations and Removals
   response. [#799]
 
 - Fix ``AsyncTAPJob.wait()`` giving up on long running jobs after 600 s
-  since 1.10. ``wait()`` and ``TAPService.run_async()`` now default to the
-  job's ``executionDuration`` plus a 60 s margin. Jobs with an
-  ``executionDuration`` of 0 (no limit) are waited on indefinitely, and jobs
-  that don't report one fall back to ``DEFAULT_JOB_WAIT_TIMEOUT``.
-  ``run_async()`` no longer reads the limit from the service capabilities.
-  [#801]
+  since 1.10. ``wait()`` and ``TAPService.run_async()`` without a timeout
+  now wait until the job finishes again, and give up after several failed
+  status requests in a row. Timeout errors now include the job URL and how
+  to resume it. ``DEFAULT_JOB_WAIT_TIMEOUT`` is no longer used. [#801]
 
 
 

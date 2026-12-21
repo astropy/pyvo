@@ -665,8 +665,8 @@ class TestTAPService:
     @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W48")
     @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W06")
     @pytest.mark.parametrize("kwargs, expected", [
-        ({}, tap._DEFAULT_TIMEOUT),
-        ({"timeout": None}, tap._DEFAULT_TIMEOUT),
+        ({}, None),
+        ({"timeout": None}, None),
         ({"timeout": 30}, 30),
     ])
     def test_run_async_timeout_passed_to_wait(self, monkeypatch, kwargs, expected):
@@ -1397,6 +1397,7 @@ class TestTAPService:
 
         assert rm.call_count == 1
         assert not isinstance(excinfo.value, DALJobTimeoutError)
+        assert "To resume" not in str(excinfo.value)
 
         job.delete()
 
@@ -1418,7 +1419,7 @@ class TestTAPService:
         assert isinstance(excinfo.value, DALServiceError)
         assert "EXECUTING" in str(excinfo.value)
         assert "HTTPSConnectionPool" not in str(excinfo.value)
-
+        assert "To resume, use AsyncTAPJob" in str(excinfo.value)
         job.delete()
 
     @pytest.mark.usefixtures('async_fixture')
@@ -1462,59 +1463,71 @@ class TestTAPService:
 
         job.delete()
 
-    @staticmethod
-    def _job_with_duration(duration, phase="EXECUTING"):
-        """
-        An AsyncTAPJob whose job document has the given executionDuration,
-        or none at all if duration is None.
-        """
-        element = ('' if duration is None
-                   else f'<uws:executionDuration>{duration}</uws:executionDuration>')
-        doc = get_index_job(phase).replace(
-            b'<uws:executionDuration>14400</uws:executionDuration>',
-            element.encode())
-        url = 'http://example.com/tap/async/duration-job'
-        with requests_mock.Mocker() as rm:
-            rm.get(url, content=doc)
-            return AsyncTAPJob(url)
-
-    @pytest.mark.parametrize("duration, expected", [
-        (3600, 3600 + tap._JOB_WAIT_MARGIN),
-        (0, None),
-        (None, tap.DEFAULT_JOB_WAIT_TIMEOUT),
-    ])
-    def test_default_wait_timeout(self, duration, expected):
-        job = self._job_with_duration(duration)
-        assert job._default_wait_timeout() == expected
-
-    def test_default_wait_timeout_reads_module_constant(self, monkeypatch):
-        monkeypatch.setattr(tap, 'DEFAULT_JOB_WAIT_TIMEOUT', 5.)
-        job = self._job_with_duration(None)
-        assert job._default_wait_timeout() == 5.
-
-    @pytest.mark.parametrize("timeout", [10, None])
-    def test_wait_explicit_timeout_skips_default(self, monkeypatch, timeout):
-        mock_default = Mock()
-        monkeypatch.setattr(AsyncTAPJob, '_default_wait_timeout', mock_default)
-
-        job = self._job_with_duration(3600)
-        with requests_mock.Mocker() as rm:
-            rm.get(job.url, content=get_index_job("COMPLETED"))
-            job.wait(timeout=timeout)
-
-        mock_default.assert_not_called()
-
-    def test_wait_uses_default_timeout(self, monkeypatch):
+    @pytest.mark.usefixtures('async_fixture')
+    def test_wait_without_timeout_waits_until_finished(self, monkeypatch):
         monkeypatch.setattr('pyvo.dal.tap.sleep', lambda seconds: None)
-        monkeypatch.setattr(AsyncTAPJob, '_default_wait_timeout', lambda self: 0.2)
 
-        job = self._job_with_duration(3600)
+        service = TAPService('http://example.com/tap')
+        job = service.submit_job("SELECT * FROM ivoa.obscore")
+        job.run()
+
         with requests_mock.Mocker() as rm:
-            rm.get(job.url, content=get_index_job("EXECUTING"))
-            with pytest.raises(DALJobTimeoutError) as excinfo:
+            rm.get(job.url, [
+                {'content': get_index_job("EXECUTING")},
+                {'content': get_index_job("EXECUTING")},
+                {'content': get_index_job("EXECUTING")},
+                {'content': get_index_job("COMPLETED")},
+            ])
+            job.wait()
+
+        assert rm.call_count == 4
+        assert job._job.phase == "COMPLETED"
+
+        job.delete()
+
+    @pytest.mark.usefixtures('async_fixture')
+    def test_wait_gives_up_after_max_poll_retries(self, monkeypatch):
+        monkeypatch.setattr('pyvo.dal.tap.sleep', lambda seconds: None)
+
+        service = TAPService('http://example.com/tap')
+        job = service.submit_job("SELECT * FROM ivoa.obscore")
+        job.run()
+
+        with requests_mock.Mocker() as rm:
+            rm.get(job.url, exc=requests.exceptions.ConnectionError)
+            with pytest.raises(DALServiceError) as excinfo:
                 job.wait()
 
-        assert "within 0.2s" in str(excinfo.value)
+        assert rm.call_count == tap._MAX_JOB_POLL_RETRIES + 1
+        assert isinstance(excinfo.value.cause, requests.exceptions.ConnectionError)
+        assert job.url in str(excinfo.value)
+        assert "To resume, use AsyncTAPJob" in str(excinfo.value)
+
+        job.delete()
+
+    @pytest.mark.usefixtures('async_fixture')
+    def test_wait_resets_poll_retries_after_success(self, monkeypatch):
+        monkeypatch.setattr('pyvo.dal.tap.sleep', lambda seconds: None)
+
+        service = TAPService('http://example.com/tap')
+        job = service.submit_job("SELECT * FROM ivoa.obscore")
+        job.run()
+
+        failures = [{'exc': requests.exceptions.ConnectionError}] * tap._MAX_JOB_POLL_RETRIES
+
+        with requests_mock.Mocker() as rm:
+            rm.get(job.url, [
+                *failures,
+                {'content': get_index_job("EXECUTING")},
+                *failures,
+                {'content': get_index_job("COMPLETED")},
+            ])
+            job.wait()
+
+        assert rm.call_count == 2 * tap._MAX_JOB_POLL_RETRIES + 2
+        assert job._job.phase == "COMPLETED"
+
+        job.delete()
 
 
 @pytest.mark.usefixtures("tapservice")
