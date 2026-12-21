@@ -61,6 +61,9 @@ DEFAULT_JOB_WAIT_TIMEOUT = 600.
 # Max time (in seconds) to block on a single job-status poll.
 MAX_JOB_POLL_BLOCK = 60.
 
+# Time (in seconds) between the UWS WAIT we send and our request timeout.
+_JOB_POLL_WAIT_MARGIN = 10
+
 # Max consecutive failed job polls to retry before wait() gives up.
 _MAX_JOB_POLL_RETRIES = 5
 
@@ -382,6 +385,8 @@ class TAPService(DALService, AvailabilityMixin, CapabilityMixin):
         ------
         DALServiceError
            for errors connecting to or communicating with the service
+        DALJobTimeoutError
+           if ``timeout`` is given and the job does not finish within it
         DALQueryError
            for errors either in the input query syntax or
            other user errors detected by the service
@@ -780,7 +785,7 @@ class AsyncTAPJob:
             if wait_for_statechange:
                 # Return just before our read timeout: this gives us a 200
                 # with the current phase instead of a ReadTimeout
-                wait_secs = max(1, int(timeout) - 1)
+                wait_secs = max(1, int(timeout) - _JOB_POLL_WAIT_MARGIN)
                 response = self._session.get(
                     self.url, stream=True, timeout=timeout, params={
                         "WAIT": str(wait_secs)
@@ -1053,7 +1058,9 @@ class AsyncTAPJob:
         DALJobTimeoutError
             if the job does not reach one of ``phases`` within ``timeout`` seconds
         DALServiceError
-            if the job is in a state that won't lead to an result
+            if the job is in a state that won't lead to a result, if a status
+            request fails with a non-transient error, or status requests
+            keep failing for too long
         """
         if not phases:
             phases = {"COMPLETED", "ABORTED", "ERROR"}
@@ -1073,7 +1080,8 @@ class AsyncTAPJob:
                 raise DALJobTimeoutError(
                     f"job did not reach {sorted(phases)} within {timeout}s "
                     f"(last known phase: {self._job.phase}). The job may still be "
-                    f"running. To resume, use AsyncTAPJob({self.url!r}).wait()",
+                    f"running. To resume, use "
+                    f"AsyncTAPJob({self.url!r}, session=<your session>).wait()",
                     url=self.url)
             try:
                 self._update(wait_for_statechange=True, timeout=min(MAX_JOB_POLL_BLOCK, remaining))
@@ -1084,7 +1092,8 @@ class AsyncTAPJob:
                 if failures > _MAX_JOB_POLL_RETRIES:
                     raise DALServiceError(
                         f"could not get job status after {failures} attempts. The job may "
-                        f"still be running. To resume, use AsyncTAPJob({self.url!r}).wait()",
+                        f"still be running. To resume, use "
+                        f"AsyncTAPJob({self.url!r}, session=<your session>).wait()",
                         cause=ex.cause, url=self.url) from ex
             else:
                 failures = 0

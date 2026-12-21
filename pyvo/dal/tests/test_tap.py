@@ -1420,6 +1420,7 @@ class TestTAPService:
         assert "EXECUTING" in str(excinfo.value)
         assert "HTTPSConnectionPool" not in str(excinfo.value)
         assert "To resume, use AsyncTAPJob" in str(excinfo.value)
+        assert "session=" in str(excinfo.value)
         job.delete()
 
     @pytest.mark.usefixtures('async_fixture')
@@ -1436,6 +1437,24 @@ class TestTAPService:
 
         wait_sent = int(rm.request_history[0].qs['wait'][0])
         assert 1 <= wait_sent < 10
+
+        job.delete()
+
+    @pytest.mark.usefixtures('async_fixture')
+    def test_margin_between_wait_and_request_timeout(self, monkeypatch):
+        monkeypatch.setattr('pyvo.dal.tap.sleep', lambda seconds: None)
+
+        service = TAPService('http://example.com/tap')
+        job = service.submit_job("SELECT * FROM ivoa.obscore")
+        job.run()
+
+        with requests_mock.Mocker() as rm:
+            rm.get(job.url, content=get_index_job("COMPLETED"))
+            job.wait()
+
+        request = rm.request_history[0]
+        assert int(request.qs['wait'][0]) == tap.MAX_JOB_POLL_BLOCK - tap._JOB_POLL_WAIT_MARGIN
+        assert request.timeout == tap.MAX_JOB_POLL_BLOCK
 
         job.delete()
 
@@ -1502,6 +1521,7 @@ class TestTAPService:
         assert isinstance(excinfo.value.cause, requests.exceptions.ConnectionError)
         assert job.url in str(excinfo.value)
         assert "To resume, use AsyncTAPJob" in str(excinfo.value)
+        assert "session=" in str(excinfo.value)
 
         job.delete()
 

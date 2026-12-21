@@ -710,7 +710,9 @@ in seconds::
 
 When the timeout runs out it raises a ``DALJobTimeoutError``. The job itself
 keeps running on the service, so you can call ``wait()`` on it again, or
-pick it up later from its URL with ``AsyncTAPJob(url)``.
+pick it up later from its URL with ``AsyncTAPJob(url, session=session)``.
+Pass the same session you used for the service, otherwise an authenticated
+service will refuse the request.
 
 If the service stops responding to status requests, ``wait()`` gives up
 after a few attempts and raises a ``DALServiceError``, even without a timeout.
