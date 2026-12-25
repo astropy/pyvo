@@ -855,12 +855,7 @@ class SodaRecordMixin:
             pass
 
         dataformat = self.getdataformat()
-        if dataformat is None:
-            raise DALServiceError(
-                "No SODA Resouces available and no dataformat in record. "
-                "Maybe you forgot to include it into the TAP Query?")
-
-        if "content=datalink" in dataformat:
+        if dataformat is not None and "content=datalink" in dataformat:
             dataurl = self.getdataurl()
             if not dataurl:
                 raise DALServiceError(
@@ -874,6 +869,20 @@ class SodaRecordMixin:
                     SODA_SYNC_IVOID)
             except DALServiceError:
                 pass
+
+        # The links document of an external datalink service may have it, too
+        try:
+            datalink = self._results.get_adhocservice_by_ivoid(DATALINK_IVOID)
+            datalink_result = DatalinkQuery.from_resource(
+                self, datalink, session=self._session).execute()
+            return datalink_result.get_adhocservice_by_ivoid(SODA_SYNC_IVOID)
+        except DALServiceError:
+            pass
+
+        if dataformat is None:
+            raise DALServiceError(
+                "No SODA Resouces available and no dataformat in record. "
+                "Maybe you forgot to include it into the TAP Query?")
 
         return None
 

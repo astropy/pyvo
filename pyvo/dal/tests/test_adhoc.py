@@ -4,10 +4,14 @@
 Tests for pyvo.dal.adhoc
 """
 import datetime
+import io
+
 from astropy import units as u
+from astropy.io.votable import parse as votableparse
 from astropy.time import Time
 import pytest
 
+from pyvo.dal import tap
 from pyvo.dal.adhoc import AxisParamMixin, SodaQuery
 
 
@@ -244,3 +248,44 @@ def test_soda_query():
         test_obj.polygon = (1, 2, 3, 4)
     with pytest.raises(ValueError):
         test_obj.polygon = (2, 1, 3, 4, 5, 6, 7)
+
+
+VOTABLE = """<VOTABLE version="1.4" xmlns="http://www.ivoa.net/xml/VOTable/v1.3">
+<RESOURCE type="results">
+<INFO name="QUERY_STATUS" value="OK"/>
+<TABLE>
+<FIELD ID="did" name="did" datatype="char" arraysize="*"/>
+<DATA><TABLEDATA><TR><TD>ivo://example/cube</TD></TR></TABLEDATA></DATA>
+</TABLE>
+</RESOURCE>
+<RESOURCE type="meta" utype="adhoc:service">
+<PARAM name="standardID" datatype="char" arraysize="*" value="{standard_id}"/>
+<PARAM name="accessURL" datatype="char" arraysize="*" value="{url}"/>
+<GROUP name="inputParams">
+<PARAM name="ID" datatype="char" arraysize="*" {id_attributes}/>
+</GROUP>
+</RESOURCE>
+</VOTABLE>"""
+
+
+@pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.VOTableSpecWarning")
+def test_processed_uses_external_datalink(mocker):
+    records = tap.TAPResults(votableparse(io.BytesIO(VOTABLE.format(
+        standard_id="ivo://ivoa.net/std/DataLink#links-1.0",
+        url="http://example.com/links",
+        id_attributes='ref="did" value=""').encode())))
+    links = VOTABLE.format(
+        standard_id="ivo://ivoa.net/std/SODA#sync-1.0",
+        url="http://example.com/soda",
+        id_attributes='value="ivo://example/cube"').encode()
+
+    with mocker.register_uri(
+            "GET", "http://example.com/links", content=links
+    ) as links_request, mocker.register_uri(
+            "GET", "http://example.com/soda", content=b"cutout"
+    ) as soda_request:
+        assert records[0].processed(band=(1e-7, 2e-7)).read() == b"cutout"
+
+    assert links_request.called_once
+    assert soda_request.last_request.qs["ID"] == ["ivo://example/cube"]
+    assert soda_request.last_request.qs["BAND"] == ["1e-07 2e-07"]
