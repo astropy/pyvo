@@ -25,6 +25,9 @@ Deprecations and Removals
   bodies, and ``DALRateLimitError`` now includes the error message from the
   response. [#799]
 
+- ``processed()`` now also finds SODA services through the links document of
+  an external datalink service. [#802]
+
 
 
 1.10 (2026-11-04)
