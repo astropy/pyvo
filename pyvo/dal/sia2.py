@@ -10,6 +10,7 @@ The ``SIA2Service`` class can represent a specific service available at a URL
 endpoint.
 """
 
+from inspect import cleandoc
 import warnings
 import numpy as np
 
@@ -85,8 +86,8 @@ target_name : single or list of str
     original science program or observation)
 res_format : single or list of strings
     specifies response format(s).
-max_records : int
-    allows the client to limit the number or records in the response
+maxrec : int
+    Maximum number of records to return.
 **kwargs : custom query parameters
     single or a list of values (or tuples for intervals) custom query
     parameters that a specific service accepts. The values of the
@@ -210,7 +211,16 @@ class SIA2Service(DALService, AvailabilityMixin, CapabilityMixin):
                instrument=None, data_type=None, calib_level=None,
                target_name=None, res_format=None, maxrec=None, **kwargs):
         """
-        Performs a SIA2 search against a SIA2 service
+        Search the SIA2 service for matching observations.
+
+        Parameters
+        ----------
+        _SIA2_PARAMETERS
+
+        Returns
+        -------
+        SIA2Results
+            The observations that match the search criteria.
 
         See Also
         --------
@@ -229,6 +239,9 @@ class SIA2Service(DALService, AvailabilityMixin, CapabilityMixin):
                          calib_level=calib_level, target_name=target_name,
                          res_format=res_format, maxrec=maxrec,
                          session=self._session, **kwargs).execute()
+
+    search.__doc__ = cleandoc(search.__doc__).replace(
+        '_SIA2_PARAMETERS', SIA2_PARAMETERS_DESC.strip())
 
 
 class SIA2Query(DALQuery, AxisParamMixin):

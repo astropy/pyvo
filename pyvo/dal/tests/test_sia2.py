@@ -4,6 +4,7 @@
 Tests for pyvo.dal.sia
 """
 from functools import partial
+from inspect import getdoc, signature
 from pathlib import Path
 import re
 import requests_mock
@@ -62,6 +63,11 @@ def test_search():
 
 
 class TestSIA2Service:
+
+    def test_search_parameters(self):
+        doc = getdoc(SIA2Service.search)
+        names = re.findall(r"^(?:\*\*)?(\w+) :", doc, re.MULTILINE)
+        assert set(names) == set(signature(SIA2Service.search).parameters) - {"self"}
 
     def test_capabilities(self):
         # this tests the SIA2 capabilities with various combinations:
