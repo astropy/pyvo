@@ -18,7 +18,8 @@ import requests
 import requests_mock
 
 from pyvo import dal
-from pyvo.dal.tap import escape, search, AsyncTAPJob, TAPService
+from pyvo.dal.tap import (
+    escape, search, AsyncTAPJob, DEFAULT_JOB_QUEUE_TIMEOUT, TAPService)
 from pyvo.dal import (
     DALQueryError, DALServiceError, DALOverflowWarning, DALRateLimitError,
     DALJobTimeoutError)
@@ -680,7 +681,7 @@ class TestTAPService:
         monkeypatch.setattr(service, "get_tap_capability", Mock(return_value=mock_cap))
 
         service.run_async("SELECT * FROM ivoa.obscore", delete=False)
-        mock_wait.assert_called_once_with(timeout=7200.0)
+        mock_wait.assert_called_once_with(timeout=7260.0, queue_timeout=DEFAULT_JOB_QUEUE_TIMEOUT)
 
     @pytest.mark.usefixtures('async_fixture')
     @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W27")
@@ -1465,6 +1466,116 @@ class TestTAPService:
         assert max(sleep_calls) <= 0.2 + 0.000001
 
         job.delete()
+
+    @pytest.mark.usefixtures('async_fixture')
+    def test_wait_queued_time_does_not_count_against_execution_timeout(self, monkeypatch):
+        clock = [0.0]
+        monkeypatch.setattr('pyvo.dal.tap.time.monotonic', lambda: clock[0])
+        monkeypatch.setattr(
+            'pyvo.dal.tap.sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+        service = TAPService('http://example.com/tap')
+        job = service.submit_job("SELECT * FROM ivoa.obscore")
+        job.run()
+
+        responses = [
+            {'content': get_index_job("QUEUED")},
+            {'content': get_index_job("QUEUED")},
+            {'content': get_index_job("QUEUED")},
+            {'content': get_index_job("QUEUED")},
+            {'content': get_index_job("EXECUTING")},
+            {'content': get_index_job("COMPLETED")},
+        ]
+        with requests_mock.Mocker() as rm:
+            rm.get(job.url, responses)
+            job.wait(timeout=2.0, queue_timeout=3600.0)
+
+        assert job._job.phase == "COMPLETED"
+        job.delete()
+
+    @pytest.mark.usefixtures('async_fixture')
+    def test_wait_queue_timeout_raises_and_attaches_job(self, monkeypatch):
+        clock = [0.0]
+        monkeypatch.setattr('pyvo.dal.tap.time.monotonic', lambda: clock[0])
+        monkeypatch.setattr(
+            'pyvo.dal.tap.sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+        service = TAPService('http://example.com/tap')
+        job = service.submit_job("SELECT * FROM ivoa.obscore")
+        job.run()
+
+        with requests_mock.Mocker() as rm:
+            rm.get(job.url, content=get_index_job("QUEUED"))
+            with pytest.raises(DALJobTimeoutError) as excinfo:
+                job.wait(timeout=600.0, queue_timeout=0.5)
+
+        assert excinfo.value.job is job
+        assert "QUEUED" in str(excinfo.value)
+
+        with requests_mock.Mocker() as rm:
+            rm.get(job.url, content=get_index_job("COMPLETED"))
+            resumed = excinfo.value.job.wait(timeout=10.0)
+        assert resumed._job.phase == "COMPLETED"
+        job.delete()
+
+    @pytest.mark.usefixtures('async_fixture')
+    def test_wait_execution_timeout_attaches_job(self, monkeypatch):
+        clock = [0.0]
+        monkeypatch.setattr('pyvo.dal.tap.time.monotonic', lambda: clock[0])
+        monkeypatch.setattr(
+            'pyvo.dal.tap.sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+        service = TAPService('http://example.com/tap')
+        job = service.submit_job("SELECT * FROM ivoa.obscore")
+        job.run()
+
+        with requests_mock.Mocker() as rm:
+            rm.get(job.url, content=get_index_job("EXECUTING"))
+            with pytest.raises(DALJobTimeoutError) as excinfo:
+                job.wait(timeout=0.5)
+
+        assert excinfo.value.job is job
+        assert "EXECUTING" in str(excinfo.value)
+        job.delete()
+
+    @pytest.mark.usefixtures('async_fixture')
+    def test_update_gives_wait_plus_ten_seconds_read_timeout(self, monkeypatch):
+        service = TAPService('http://example.com/tap')
+        job = service.submit_job("SELECT * FROM ivoa.obscore")
+        job.run()
+
+        seen = []
+
+        def fake_get(url, stream=True, timeout=None, params=None):
+            seen.append((timeout, params))
+            resp = Mock()
+            resp.raise_for_status = Mock()
+            resp.raw = Mock()
+            resp.raw.read = Mock(return_value=get_index_job("COMPLETED"))
+            return resp
+
+        monkeypatch.setattr(job._session, "get", fake_get)
+        job._update(wait_for_statechange=True, timeout=10)
+
+        assert len(seen) == 1
+        http_timeout, params = seen[0]
+        wait_secs = int(params["WAIT"])
+        assert http_timeout == wait_secs + 10
+        job.delete()
+
+    @pytest.mark.usefixtures('async_fixture')
+    @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W27")
+    @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W48")
+    @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W06")
+    def test_run_async_timeout_none_means_no_limit(self, monkeypatch):
+        service = TAPService('http://example.com/tap')
+        mock_wait = Mock(return_value=Mock(
+            phase='COMPLETED', raise_if_error=Mock(), fetch_result=Mock(return_value=Mock())))
+        monkeypatch.setattr(AsyncTAPJob, "wait", mock_wait)
+
+        service.run_async(
+            "SELECT * FROM ivoa.obscore", delete=False, timeout=None, queue_timeout=None)
+        mock_wait.assert_called_once_with(timeout=None, queue_timeout=None)
 
 
 @pytest.mark.usefixtures("tapservice")

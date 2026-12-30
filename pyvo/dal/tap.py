@@ -33,7 +33,7 @@ import io
 __all__ = [
     "search", "escape", "TAPService", "TAPQuery", "AsyncTAPJob", "TAPResults",
     "DEFAULT_JOB_POLL_TIMEOUT", "DEFAULT_JOB_WAIT_TIMEOUT",
-    "MAX_JOB_POLL_BLOCK"
+    "DEFAULT_JOB_QUEUE_TIMEOUT", "MAX_JOB_POLL_BLOCK"
 ]
 
 IVOA_DATETIME_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
@@ -53,11 +53,22 @@ TRANSIENT_ERRORS = (requests.exceptions.ConnectionError,
 # Default timeout (in seconds) for job status polling requests.
 DEFAULT_JOB_POLL_TIMEOUT = 10
 
-# Default timeout (in seconds) for overall job wait.
+# Default timeout (in seconds) for overall job execution wait.
 DEFAULT_JOB_WAIT_TIMEOUT = 600.
+
+# Default timeout (in seconds) for waiting while a job is queued.
+DEFAULT_JOB_QUEUE_TIMEOUT = 3600.
+
+# Extra grace period (in seconds) added to advertised executionDuration.
+_EXECUTION_DURATION_GRACE = 60.
+
+# Extra read-timeout margin (in seconds) beyond the UWS WAIT parameter.
+_JOB_POLL_READ_OVERHEAD = 10.
 
 # Max time (in seconds) to block on a single job-status poll.
 MAX_JOB_POLL_BLOCK = 60.
+
+_UNSET = object()
 
 
 def _from_ivoa_format(datetime_str):
@@ -347,7 +358,8 @@ class TAPService(DALService, AvailabilityMixin, CapabilityMixin):
 
     def run_async(
             self, query, *, language="ADQL", maxrec=None, uploads=None,
-            delete=True, timeout=None, **keywords):
+            delete=True, timeout=_UNSET,
+            queue_timeout=DEFAULT_JOB_QUEUE_TIMEOUT, **keywords):
         """
         runs async query and returns its result
 
@@ -364,10 +376,16 @@ class TAPService(DALService, AvailabilityMixin, CapabilityMixin):
             a mapping from table names to objects containing a votable
         delete : bool
             delete the job after fetching the results
-        timeout : float or None
-            maximum time to wait for job completion in seconds. If None,
-            uses the service's advertised async executionDuration,
-            (if available) otherwise use ``DEFAULT_JOB_WAIT_TIMEOUT``.
+        timeout : float or None, optional
+            maximum time to wait once the job is executing, in seconds.
+            If omitted, uses the service's advertised async executionDuration
+            plus 60 seconds (if available), otherwise
+            ``DEFAULT_JOB_WAIT_TIMEOUT``. If explicitly set to None,
+            waits indefinitely during execution.
+        queue_timeout : float or None, optional
+            maximum time to wait while the job is queued before execution
+            starts, in seconds. Defaults to ``DEFAULT_JOB_QUEUE_TIMEOUT``.
+            If explicitly set to None, waits indefinitely while queued.
 
         Returns
         -------
@@ -388,17 +406,21 @@ class TAPService(DALService, AvailabilityMixin, CapabilityMixin):
         --------
         AsyncTAPJob
         """
-        if timeout is None:
+        if timeout is _UNSET:
             try:
                 limit = self.get_tap_capability().get_executionduration('async')
-                timeout = float(limit.default) if limit and limit.default else DEFAULT_JOB_WAIT_TIMEOUT
+                timeout = (
+                    float(limit.default) + _EXECUTION_DURATION_GRACE
+                    if limit and limit.default
+                    else DEFAULT_JOB_WAIT_TIMEOUT
+                )
             except DALServiceError:
                 timeout = DEFAULT_JOB_WAIT_TIMEOUT
 
         job = AsyncTAPJob.create(
             self.baseurl, query, language=language, maxrec=maxrec, uploads=uploads,
             session=self._session, **keywords)
-        job = job.run().wait(timeout=timeout)
+        job = job.run().wait(timeout=timeout, queue_timeout=queue_timeout)
 
         try:
             job.raise_if_error()
@@ -785,9 +807,10 @@ class AsyncTAPJob:
                 # with the current phase instead of a ReadTimeout
                 wait_secs = max(1, int(timeout) - 1)
                 response = self._session.get(
-                    self.url, stream=True, timeout=timeout, params={
-                        "WAIT": str(wait_secs)
-                    }
+                    self.url,
+                    stream=True,
+                    timeout=wait_secs + _JOB_POLL_READ_OVERHEAD,
+                    params={"WAIT": str(wait_secs)},
                 )
             else:
                 response = self._session.get(self.url, stream=True, timeout=timeout)
@@ -1038,7 +1061,9 @@ class AsyncTAPJob:
 
         return self
 
-    def wait(self, *, phases=None, timeout=DEFAULT_JOB_WAIT_TIMEOUT):
+    def wait(
+            self, *, phases=None, timeout=DEFAULT_JOB_WAIT_TIMEOUT,
+            queue_timeout=DEFAULT_JOB_QUEUE_TIMEOUT):
         """
         waits for the job to reach the given phases.
 
@@ -1047,14 +1072,20 @@ class AsyncTAPJob:
         phases : list
             phases to wait for
         timeout : float or None
-            total time budget to wait, in seconds. Defaults to
-            ``DEFAULT_JOB_WAIT_TIMEOUT``. If explicitly set to None,
-            waits indefinitely.
+            total time budget to wait once the job is executing, in seconds.
+            Defaults to ``DEFAULT_JOB_WAIT_TIMEOUT``. If explicitly set to
+            None, waits indefinitely during execution.
+        queue_timeout : float or None
+            total time budget to wait while the job is queued before
+            execution starts, in seconds. Defaults to
+            ``DEFAULT_JOB_QUEUE_TIMEOUT``. If explicitly set to None,
+            waits indefinitely while queued.
 
         Raises
         ------
         DALJobTimeoutError
-            if the job does not reach one of ``phases`` within ``timeout`` seconds
+            if the job does not reach one of ``phases`` within the queue or
+            execution timeout. The timed-out job is attached as ``exc.job``.
         DALServiceError
             if the job is in a state that won't lead to an result
         """
@@ -1067,16 +1098,35 @@ class AsyncTAPJob:
         active_phases = {
             "QUEUED", "EXECUTING", "RUN", "COMPLETED", "ERROR", "UNKNOWN"}
 
-        deadline = time.monotonic() + (math.inf if timeout is None else timeout)
+        now = time.monotonic()
+        queue_deadline = now + (math.inf if queue_timeout is None else queue_timeout)
+        exec_deadline = (
+            None
+            if self._job.phase in {"QUEUED", "PENDING"}
+            else now + (math.inf if timeout is None else timeout)
+        )
 
         while True:
-            remaining = deadline - time.monotonic()
+            active_deadline = queue_deadline if exec_deadline is None else exec_deadline
+            active_timeout = queue_timeout if exec_deadline is None else timeout
+            remaining = active_deadline - time.monotonic()
             if remaining <= 0:
                 raise DALJobTimeoutError(
-                    f"job did not reach {sorted(phases)} within {timeout}s "
-                    f"(last known phase: {self._job.phase})", url=self.url)
+                    f"job did not reach {sorted(phases)} within {active_timeout}s "
+                    f"(last known phase: {self._job.phase})",
+                    url=self.url,
+                    job=self,
+                )
+            poll_limit = min(
+                MAX_JOB_POLL_BLOCK,
+                remaining,
+                math.inf if timeout is None else timeout,
+            )
             try:
-                self._update(wait_for_statechange=True, timeout=min(MAX_JOB_POLL_BLOCK, remaining))
+                self._update(
+                    wait_for_statechange=True,
+                    timeout=poll_limit,
+                )
             except DALServiceError as ex:
                 if not isinstance(ex.cause, TRANSIENT_ERRORS):
                     raise
@@ -1088,9 +1138,15 @@ class AsyncTAPJob:
                         "Cannot wait for job completion. Job is not active!")
                 if cur_phase in phases:
                     break
+                if exec_deadline is None and cur_phase != "QUEUED":
+                    exec_deadline = (
+                        time.monotonic() + (math.inf if timeout is None else timeout)
+                    )
+                    interval = 1.0
 
             # fallback for uws 1.0 or unsupported WAIT parameter
-            sleep(min(interval, max(0, deadline - time.monotonic())))
+            active_deadline = queue_deadline if exec_deadline is None else exec_deadline
+            sleep(min(interval, max(0, active_deadline - time.monotonic())))
             interval = min(120, interval * increment)
 
         return self

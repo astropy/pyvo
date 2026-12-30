@@ -432,6 +432,10 @@ class DALJobTimeoutError(DALServiceError):
     """
     _defreason = "timed out waiting for job phase"
 
+    def __init__(self, reason=None, code=None, cause=None, url=None, job=None):
+        super().__init__(reason=reason, code=code, cause=cause, url=url)
+        self.job = job
+
 
 class PyvoUserWarning(AstropyUserWarning):
     pass

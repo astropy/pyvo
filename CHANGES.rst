@@ -4,6 +4,13 @@
 Enhancements and Fixes
 ----------------------
 
+- ``AsyncTAPJob.wait`` and ``TAPService.run_async`` now count ``timeout``
+  only once a job is executing, add a separate ``queue_timeout`` (defaulting
+  to 3600 s; ``None`` means no limit for both), add a 60 s grace period to
+  advertised ``executionDuration`` defaults, attach the timed-out job to
+  ``DALJobTimeoutError.job``, and allow ``WAIT + 10`` seconds on UWS status
+  polls. [#796]
+
 - ``TAPQuery`` (and so ``TAPService.run_sync``, ``run_async``, ``submit_job``
   and ``create_query``) now raises a ``TypeError`` when a custom keyword would
   override a TAP protocol parameter (``REQUEST``, ``QUERY``, ``LANG`` or
