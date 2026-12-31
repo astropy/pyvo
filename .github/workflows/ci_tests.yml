@@ -19,6 +19,7 @@ concurrency:
 
 jobs:
   tests:
+    if: github.repository == 'astropy/pyvo' || github.event_name != 'schedule'
     runs-on: ubuntu-latest
     name: linux
     strategy:
@@ -47,6 +48,7 @@ jobs:
       run: tox -e ${{ matrix.tox_env }}
 
   mac_windows:
+    if: github.repository == 'astropy/pyvo' || github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
     name: ${{ matrix.os }} (3.12 py312-test-alldeps)
     strategy:
@@ -69,6 +71,7 @@ jobs:
 
 
   stylecheck:
+    if: github.repository == 'astropy/pyvo' || github.event_name != 'schedule'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
